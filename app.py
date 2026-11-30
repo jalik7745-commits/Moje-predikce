@@ -53,7 +53,6 @@ max_risk_procenta = st.sidebar.slider("Maximální risk na obchod (%):", min_val
 min_sila_signalu = st.sidebar.slider("Minimální síla signálu pro doporučení:", min_value=50, max_value=90, value=60, step=1)
 pouzit_sentiment = st.sidebar.checkbox("Analyzovat sentiment zpráv (pomalejší)", value=True)
 
-# Hromadné stažení všech dat najednou (řeší blokování ze strany Yahoo Finance)
 @st.cache_data(ttl=900)
 def stahni_hromadna_data(tickers_list):
     return yf.download(
@@ -74,7 +73,7 @@ def ziskej_sentiment_zprav(ticker):
             return 0.0
         analyzer = SentimentIntensityAnalyzer()
         skore = []
-        for z in zpravy[:5]:  # Bere jen 5 nejnovějších zpráv pro rychlost
+        for z in zpravy[:5]:
             titulek = z.get('title') or z.get('content', {}).get('title', '')
             if titulek:
                 skore.append(analyzer.polarity_scores(titulek)['compound'])
@@ -83,7 +82,6 @@ def ziskej_sentiment_zprav(ticker):
         return 0.0
 
 def analyzuj_akcii(df_raw, ticker, nazev):
-    # Očištění dat pro konkrétní ticker
     df = df_raw.dropna(subset=['Close']).copy()
     if len(df) < 100:
         return None
@@ -125,15 +123,17 @@ def analyzuj_akcii(df_raw, ticker, nazev):
     )
     model.fit(X_train, y_train)
 
-    presnost = accuracy_score(y_test, model.predict(X_test)) * 100
+    presnost = float(accuracy_score(y_test, model.predict(X_test))) * 100
     
+    # OPRAVA: Bezpečný převod 2D pole pravděpodobností a Pandas Series na jedno číslo
     X_aktualni = posledni_data[features]
-    pravdepodobnost_rustu = float(model.predict_proba(X_aktualni)) * 100
+    probas = model.predict_proba(X_aktualni)
+    pravdepodobnost_rustu = float(probas[0][1]) * 100
     pravdepodobnost_poklesu = 100.0 - pravdepodobnost_rustu
     
-    aktualni_cena = float(posledni_data['Close'].iloc)
-    volatilita = float(posledni_data['Volatility'].iloc)
-    rsi_aktualni = float(posledni_data['RSI'].iloc)
+    aktualni_cena = float(posledni_data['Close'].to_numpy().item())
+    volatilita = float(posledni_data['Volatility'].to_numpy().item())
+    rsi_aktualni = float(posledni_data['RSI'].to_numpy().item())
     
     sentiment = ziskej_sentiment_zprav(ticker) if pouzit_sentiment else 0.0
 
@@ -147,7 +147,7 @@ def analyzuj_akcii(df_raw, ticker, nazev):
         buy_skore = (pravdepodobnost_rustu * 0.80) + (presnost * 0.20)
         sell_skore = (pravdepodobnost_poklesu * 0.80) + (presnost * 0.20)
 
-    sl_vzdalenost = aktualni_cena * (volatilita * 2) if volatilita > 0 else aktualni_cena * 0.02
+    sl_vzdalenost = aktualni_cena * (volatilita * 2) if (not np.isnan(volatilita) and volatilita > 0) else aktualni_cena * 0.02
     
     if buy_skore >= sell_skore:
         smer = "🟢 BUY" if buy_skore >= min_sila_signalu else "⚪ NEUTRÁLNÍ (spíše Buy)"
@@ -175,7 +175,7 @@ def analyzuj_akcii(df_raw, ticker, nazev):
         "Šance Růst (%)": round(pravdepodobnost_rustu, 1),
         "Šance Pokles (%)": round(pravdepodobnost_poklesu, 1),
         "Sentiment": round(sentiment, 2),
-        "RSI": round(rsi_aktualni, 1),
+        "RSI": round(rsi_aktualni, 1) if not np.isnan(rsi_aktualni) else 50.0,
         "Přesnost AI (%)": round(presnost, 1),
         "Stop-Loss ($)": round(stop_loss, 2),
         "Objem (ks)": round(pocet_akcii, 2),
@@ -194,7 +194,7 @@ if st.button("🚀 Spustit skenování a seřadit signály", type="primary"):
             st.stop()
 
     if vsechna_data is None or vsechna_data.empty:
-        st.error("Yahoo Finance vrátilo prázdnou tabulku. Pravděpodobně máte dočasně zablokovanou IP adresu (Rate Limit) nebo je potřeba aktualizovat knihovnu příkazem: pip install --upgrade yfinance")
+        st.error("Yahoo Finance vrátilo prázdnou tabulku.")
         st.stop()
 
     vysledky = []
@@ -206,7 +206,6 @@ if st.button("🚀 Spustit skenování a seřadit signály", type="primary"):
     for i, (nazev, ticker) in enumerate(watchlist.items()):
         status_text.text(f"Trénuji XGBoost pro {nazev} ({ticker})... [{i+1}/{celkem}]")
         try:
-            # Extrakce dat konkrétního tickeru z hromadného DataFrame
             if isinstance(vsechna_data.columns, pd.MultiIndex):
                 if ticker in vsechna_data.columns.get_level_values(0):
                     df_ticker = vsechna_data[ticker]
@@ -258,3 +257,6 @@ if st.button("🚀 Spustit skenování a seřadit signály", type="primary"):
 
         st.divider()
         st.subheader("📊 Kompletní žebříček všech akcií (od nejsilnějšího signálu)")
+        st.dataframe(df_vysledky, use_container_width=True, hide_index=True)
+    else:
+        st.error("Nepodařilo se zpracovat žádnou akcii.")
