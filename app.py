@@ -2,15 +2,12 @@ import streamlit as st
 import yfinance as yf
 import pandas as pd
 import numpy as np
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 from xgboost import XGBClassifier
 
 st.set_page_config(page_title="HIGH-PRECISION AI Engine", layout="wide")
 st.title("🦅 Nejpřesnější AI Prediktor (XGBoost High-Precision)")
 st.write("Veškerý výkon je alokován do pokročilé matematické transformace indikátorů pro dnešní den.")
 
-# --- ODLEHČENÉ NAČTÍTÁNÍ DAT ---
 @st.cache_data(ttl=1800)  
 def stahni_cista_data(ticker):
     d = yf.download(ticker, period="3y", interval="1d", multi_level_index=False)
@@ -18,34 +15,28 @@ def stahni_cista_data(ticker):
     v = yf.download("^VIX", period="3y", interval="1d", multi_level_index=False)
     return d, s, v
 
-# --- UŽIVATELSKÝ VSTUP ---
 ticker = st.text_input("Zadejte ticker akcie (např. AAPL, NVDA, TSLA, F):", "AAPL").upper().strip()
 tlacitko = st.button("SPUSTIT MAXIMÁLNÍ PREDIKCI")
 
 if tlacitko:
     with st.spinner("AI optimalizuje matematické vztahy indikátorů..."):
-        # 1. Načtení dat
         raw_data, sp500, vix = stahni_cista_data(ticker)
         if raw_data.empty:
             st.error("Chyba při načítání tržních dat. Zkontrolujte ticker.")
             st.stop()
             
-        # Srovnání sloupců (MultiIndex fix)
         if isinstance(raw_data.columns, pd.MultiIndex): raw_data.columns = raw_data.columns.get_level_values(0)
         if isinstance(sp500.columns, pd.MultiIndex): sp500.columns = sp500.columns.get_level_values(0)
         if isinstance(vix.columns, pd.MultiIndex): vix.columns = vix.columns.get_level_values(0)
 
-        # Očištění o duplicity v datech
         df_akcie = raw_data.loc[~raw_data.index.duplicated(keep='first')].copy()
         df_sp500 = sp500.loc[~sp500.index.duplicated(keep='first')].copy()
         df_vix = vix.loc[~vix.index.duplicated(keep='first')].copy()
 
-        # Spojení dat podle hlavní osy akcie
         data = df_akcie.copy()
         data['SP500_Close'] = df_sp500['Close']
         data['VIX_Close'] = df_vix['Close']
 
-        # Vyplnění prázdných buněk
         data['SP500_Close'] = data['SP500_Close'].ffill().bfill()
         data['VIX_Close'] = data['VIX_Close'].ffill().bfill()
 
@@ -53,7 +44,6 @@ if tlacitko:
         high_prices = data['High']
         low_prices = data['Low']
 
-        # 2. POKROČILÝ FEATURE ENGINEERING
         data['SMA20'] = close_prices.rolling(window=20).mean()
         data['SMA50'] = close_prices.rolling(window=50).mean()
         
@@ -82,7 +72,6 @@ if tlacitko:
         data['ATR'] = tr.rolling(window=14).mean()
         data['Momentum'] = close_prices.diff(10)
 
-        # 3. Sidebar fundamenty
         st.sidebar.subheader("📋 Finanční fundamenty")
         pe_ratio, profit_margin = 0.0, 0.0
         try:
@@ -100,7 +89,6 @@ if tlacitko:
 
         data = data.dropna()
 
-        # 4. TRÉNOVÁNÍ STRATEGIE WALK-FORWARD
         predikce_na_dni = 5
         target_values = np.where(data['Close'].shift(-predikce_na_dni) > data['Close'], 1, 0)
         data['Target'] = target_values
@@ -130,7 +118,6 @@ if tlacitko:
         model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)
         uprocenta = model.score(X_val, y_val) * 100
 
-        # 5. ZOBRAZENÍ FINÁLNÍHO VERDIKTU AI (TŘÍZÓNOVÝ SYSTÉM: NÁKUP / PRODEJ / ČEKEJ)
         st.subheader(f"🎯 Výsledek matematické optimalizace pro {ticker}")
         
         col1, col2 = st.columns(2)
@@ -141,7 +128,6 @@ if tlacitko:
         prob_pokles = float(pravdepodobnosti[0][0]) * 100
         prob_rust = float(pravdepodobnosti[0][1]) * 100
         
-        # Rozhodovací práh 55 % pro jasný signál
         prah_jistoty = 55.0
         
         with col2:
@@ -157,7 +143,6 @@ if tlacitko:
                 
         st.info(f"Tato predikce udává směr trendu na následujících **{predikce_na_dni} obchodních dní**.")
 
-        # --- KALKULAČKA ŘÍZENÍ RIZIKA ---
         st.markdown("---")
         st.subheader("🧮 Optimalizovaná kalkulačka risku (Užší limity & Trailing SL)")
         
@@ -192,17 +177,11 @@ if tlacitko:
                 
         st.markdown("---")
 
-        # 6. TECHNICKÝ GRAF PRO KONTROLU
-        fig_ind = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.05, subplot_titles=('Cena akcie', 'RSI', 'MACD'))
+        st.subheader("📈 Cena akcie a klouzavé průměry")
+        st.line_chart(data[['Close', 'SMA20', 'SMA50']])
         
-        casova_osa = data.index.strftime('%Y-%m-%d')
+        st.subheader("📊 RSI (Index relativní síly)")
+        st.line_chart(data[['RSI']])
         
-        fig_ind.add_trace(go.Scatter(x=casova_osa, y=data['Close'], name='Cena', line=dict(color='#1f77b4', width=2)), row=1, col=1)
-        fig_ind.add_trace(go.Scatter(x=casova_osa, y=data['SMA20'], name='SMA 20', line=dict(color='#ff7f0e', dash='dash')), row=1, col=1)
-        fig_ind.add_trace(go.Scatter(x=casova_osa, y=data['SMA50'], name='SMA 50', line=dict(color='#d62728', dash='dot')), row=1, col=1)
-        
-        fig_ind.add_trace(go.Scatter(x=casova_osa, y=data['RSI'], name='RSI', line=dict(color='#9467bd')), row=2, col=1)
-        fig_ind.add_hline(y=70, line_dash="dash", line_color="red", row=2, col=1)
-        fig_ind.add_hline(y=30, line_dash="dash", line_color="green", row=2, col=1)
-        
-        fig_ind.add_trace(go.Scatter(x=casova_osa, y=data['MACD'], name='MACD', line=dict(color='#e377c2')), row=3, col=1)
+        st.subheader("📉 MACD a Signální linie")
+        st.line_chart(data[['MACD', 'MACD_Signal']])
