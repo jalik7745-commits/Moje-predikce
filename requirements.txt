@@ -2,7 +2,5 @@ streamlit
 yfinance
 pandas
 numpy
-matplotlib
+plotly
 xgboost
-scikit-learn
-vaderSentiment
