@@ -92,7 +92,7 @@ def analyzuj_akcii(df_raw, ticker, nazev):
     df['SMA_10'] = df['Close'].rolling(window=10).mean()
     df['SMA_50'] = df['Close'].rolling(window=50).mean()
     df['SMA_Ratio'] = df['SMA_10'] / df['SMA_50']
-    
+
     # RSI (14 dní)
     delta = df['Close'].diff()
     gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
@@ -125,16 +125,16 @@ def analyzuj_akcii(df_raw, ticker, nazev):
     model.fit(X_train, y_train)
 
     presnost = float(accuracy_score(y_test, model.predict(X_test))) * 100
-    
+
     X_aktualni = posledni_data[features]
     probas = model.predict_proba(X_aktualni)
     pravdepodobnost_rustu = float(probas[0][1]) * 100
     pravdepodobnost_poklesu = 100.0 - pravdepodobnost_rustu
-    
+
     aktualni_cena = float(posledni_data['Close'].to_numpy().item())
     volatilita = float(posledni_data['Volatility'].to_numpy().item())
     rsi_aktualni = float(posledni_data['RSI'].to_numpy().item())
-    
+
     sentiment = ziskej_sentiment_zprav(ticker) if pouzit_sentiment else 0.0
 
     # Výpočet skóre (0 - 100 bodů)
@@ -148,7 +148,7 @@ def analyzuj_akcii(df_raw, ticker, nazev):
         sell_skore = (pravdepodobnost_poklesu * 0.80) + (presnost * 0.20)
 
     sl_vzdalenost = aktualni_cena * (volatilita * 2) if (not np.isnan(volatilita) and volatilita > 0) else aktualni_cena * 0.02
-    
+
     if buy_skore >= sell_skore:
         smer = "🟢 BUY" if buy_skore >= min_sila_signalu else "⚪ NEUTRÁLNÍ (spíše Buy)"
         sila_signalu = buy_skore
@@ -202,7 +202,7 @@ def vykresli_graf_akcie(df_historie, info_radek, pocet_dni=126):
     ax1.plot(df_plot.index, df_plot['Close'], label='Cena ($)', color='#00d4ff', linewidth=2)
     ax1.plot(df_plot.index, df_plot['SMA_10'], label='SMA 10', color='#ffa500', linestyle='-', linewidth=1.2, alpha=0.85)
     ax1.plot(df_plot.index, df_plot['SMA_50'], label='SMA 50', color='#ff4b4b', linestyle='-', linewidth=1.2, alpha=0.85)
-    
+
     # Vodorovná čára pro Stop-Loss
     ax1.axhline(y=sl, color='#ff2b2b', linestyle='--', linewidth=1.3, label=f'Doporučený Stop-Loss ({sl} $)')
     ax1.scatter(df_plot.index[-1], cena, color='#00ff88', zorder=5, s=60, label=f'Aktuální cena ({cena} $)')
@@ -239,7 +239,7 @@ if "chyby" not in st.session_state:
 # --- HLAVNÍ TLAČÍTKO PRO SPUŠTĚNÍ ANALÝZY ---
 if st.button("🚀 Spustit skenování a seřadit signály", type="primary"):
     tickers_list = list(watchlist.values())
-    
+
     with st.spinner("Stahuji historická data z trhu pro všech 30 akcií najednou..."):
         try:
             vsechna_data = stahni_hromadna_data(tickers_list)
