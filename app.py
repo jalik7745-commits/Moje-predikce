@@ -51,7 +51,21 @@ st.sidebar.header("💰 Nastavení XTB Účtu")
 kapital = st.sidebar.number_input("Zůstatek na účtu ($):", min_value=100.0, value=2000.0, step=100.0)
 max_risk_procenta = st.sidebar.slider("Maximální risk na obchod (%):", min_value=0.5, max_value=5.0, value=1.0, step=0.5)
 min_sila_signalu = st.sidebar.slider("Minimální síla signálu pro doporučení:", min_value=50, max_value=90, value=60, step=1)
+pouzit_sentiment = st.sidebar.checkbox("Analyzovat sentiment zpráv (pomalejší)", value=True)
 
+# Hromadné stažení všech dat najednou (řeší blokování ze strany Yahoo Finance)
+@st.cache_data(ttl=900)
+def stahni_hromadna_data(tickers_list):
+    return yf.download(
+        tickers=tickers_list,
+        period="2y",
+        interval="1d",
+        group_by="ticker",
+        threads=False,
+        progress=False
+    )
+
+@st.cache_data(ttl=900)
 def ziskej_sentiment_zprav(ticker):
     try:
         ticker_obj = yf.Ticker(ticker)
@@ -60,7 +74,7 @@ def ziskej_sentiment_zprav(ticker):
             return 0.0
         analyzer = SentimentIntensityAnalyzer()
         skore = []
-        for z in zpravy:
+        for z in zpravy[:5]:  # Bere jen 5 nejnovějších zpráv pro rychlost
             titulek = z.get('title') or z.get('content', {}).get('title', '')
             if titulek:
                 skore.append(analyzer.polarity_scores(titulek)['compound'])
@@ -68,138 +82,162 @@ def ziskej_sentiment_zprav(ticker):
     except Exception:
         return 0.0
 
-def priprav_data_a_predikuj(ticker):
-    try:
-        df = yf.download(ticker, period="2y", interval="1d", progress=False)
-        if df.empty or len(df) < 100:
-            return None
+def analyzuj_akcii(df_raw, ticker, nazev):
+    # Očištění dat pro konkrétní ticker
+    df = df_raw.dropna(subset=['Close']).copy()
+    if len(df) < 100:
+        return None
 
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
+    # Technické indikátory
+    df['Return'] = df['Close'].pct_change()
+    df['SMA_10'] = df['Close'].rolling(window=10).mean()
+    df['SMA_50'] = df['Close'].rolling(window=50).mean()
+    df['SMA_Ratio'] = df['SMA_10'] / df['SMA_50']
+    
+    # RSI (14 dní)
+    delta = df['Close'].diff()
+    gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
+    loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
+    rs = gain / loss
+    df['RSI'] = 100 - (100 / (1 + rs))
 
-        # Technické indikátory
-        df['Return'] = df['Close'].pct_change()
-        df['SMA_10'] = df['Close'].rolling(window=10).mean()
-        df['SMA_50'] = df['Close'].rolling(window=50).mean()
-        df['SMA_Ratio'] = df['SMA_10'] / df['SMA_50']
-        
-        # RSI (14 dní)
-        delta = df['Close'].diff()
-        gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
-        loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
-        rs = gain / loss
-        df['RSI'] = 100 - (100 / (1 + rs))
+    # Volatilita pro Stop-Loss
+    df['Volatility'] = df['Return'].rolling(window=14).std()
 
-        # Volatilita pro Stop-Loss
-        df['Volatility'] = df['Return'].rolling(window=14).std()
+    # Cílová proměnná: 1 = růst, 0 = pokles
+    df['Target'] = (df['Close'].shift(-1) > df['Close']).astype(int)
 
-        # Cílová proměnná: 1 = růst, 0 = pokles
-        df['Target'] = (df['Close'].shift(-1) > df['Close']).astype(int)
+    posledni_data = df.iloc[[-1]].copy()
+    df_train = df.iloc[:-1].dropna()
 
-        posledni_data = df.iloc[[-1]].copy()
-        df_train = df.iloc[:-1].dropna()
+    features = ['Return', 'SMA_Ratio', 'RSI', 'Volatility']
+    X = df_train[features]
+    y = df_train['Target']
 
-        features = ['Return', 'SMA_Ratio', 'RSI', 'Volatility']
-        X = df_train[features]
-        y = df_train['Target']
+    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, shuffle=False)
 
-        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, shuffle=False)
+    model = XGBClassifier(
+        n_estimators=100,
+        max_depth=3,
+        learning_rate=0.05,
+        random_state=42,
+        eval_metric='logloss'
+    )
+    model.fit(X_train, y_train)
 
-        model = XGBClassifier(
-            n_estimators=100,
-            max_depth=3,
-            learning_rate=0.05,
-            random_state=42,
-            eval_metric='logloss'
-        )
-        model.fit(X_train, y_train)
+    presnost = accuracy_score(y_test, model.predict(X_test)) * 100
+    
+    X_aktualni = posledni_data[features]
+    pravdepodobnost_rustu = float(model.predict_proba(X_aktualni)) * 100
+    pravdepodobnost_poklesu = 100.0 - pravdepodobnost_rustu
+    
+    aktualni_cena = float(posledni_data['Close'].iloc)
+    volatilita = float(posledni_data['Volatility'].iloc)
+    rsi_aktualni = float(posledni_data['RSI'].iloc)
+    
+    sentiment = ziskej_sentiment_zprav(ticker) if pouzit_sentiment else 0.0
 
-        presnost = accuracy_score(y_test, model.predict(X_test)) * 100
-        
-        X_aktualni = posledni_data[features]
-        pravdepodobnost_rustu = float(model.predict_proba(X_aktualni)) * 100
-        pravdepodobnost_poklesu = 100.0 - pravdepodobnost_rustu
-        
-        aktualni_cena = float(posledni_data['Close'].iloc)
-        volatilita = float(posledni_data['Volatility'].iloc)
-        rsi_aktualni = float(posledni_data['RSI'].iloc)
-        sentiment = ziskej_sentiment_zprav(ticker) # Rozsah -1 až +1
-
-        # Převod sentimentu (-1 až +1) na škálu 0 až 100
+    # Výpočet skóre (0 - 100 bodů)
+    if pouzit_sentiment:
         sentiment_buy_norm = (sentiment + 1) * 50
         sentiment_sell_norm = (1 - sentiment) * 50
-
-        # Výpočet kombinovaného skóre (0 - 100 bodů)
         buy_skore = (pravdepodobnost_rustu * 0.60) + (sentiment_buy_norm * 0.25) + (presnost * 0.15)
         sell_skore = (pravdepodobnost_poklesu * 0.60) + (sentiment_sell_norm * 0.25) + (presnost * 0.15)
+    else:
+        buy_skore = (pravdepodobnost_rustu * 0.80) + (presnost * 0.20)
+        sell_skore = (pravdepodobnost_poklesu * 0.80) + (presnost * 0.20)
 
-        # Určení směru obchodu a Stop-Lossu
-        sl_vzdalenost = aktualni_cena * (volatilita * 2) if volatilita > 0 else aktualni_cena * 0.02
-        
-        if buy_skore >= sell_skore:
-            smer = "🟢 BUY" if buy_skore >= min_sila_signalu else "⚪ NEUTRÁLNÍ (spíše Buy)"
-            sila_signalu = buy_skore
-            stop_loss = aktualni_cena - sl_vzdalenost
-        else:
-            smer = "🔴 SELL" if sell_skore >= min_sila_signalu else "⚪ NEUTRÁLNÍ (spíše Sell)"
-            sila_signalu = sell_skore
-            stop_loss = aktualni_cena + sl_vzdalenost
+    sl_vzdalenost = aktualni_cena * (volatilita * 2) if volatilita > 0 else aktualni_cena * 0.02
+    
+    if buy_skore >= sell_skore:
+        smer = "🟢 BUY" if buy_skore >= min_sila_signalu else "⚪ NEUTRÁLNÍ (spíše Buy)"
+        sila_signalu = buy_skore
+        stop_loss = aktualni_cena - sl_vzdalenost
+    else:
+        smer = "🔴 SELL" if sell_skore >= min_sila_signalu else "⚪ NEUTRÁLNÍ (spíše Sell)"
+        sila_signalu = sell_skore
+        stop_loss = aktualni_cena + sl_vzdalenost
 
-        # Výpočet velikosti pozice
-        risk_v_dolarech = kapital * (max_risk_procenta / 100.0)
-        pocet_akcii = risk_v_dolarech / sl_vzdalenost
-        hodnota_pozice = pocet_akcii * aktualni_cena
+    risk_v_dolarech = kapital * (max_risk_procenta / 100.0)
+    pocet_akcii = risk_v_dolarech / sl_vzdalenost
+    hodnota_pozice = pocet_akcii * aktualni_cena
 
-        if hodnota_pozice > kapital:
-            pocet_akcii = kapital / aktualni_cena
-            hodnota_pozice = kapital
+    if hodnota_pozice > kapital:
+        pocet_akcii = kapital / aktualni_cena
+        hodnota_pozice = kapital
 
-        return {
-            "Ticker": ticker,
-            "Signál": smer,
-            "Síla signálu (0-100)": round(sila_signalu, 1),
-            "Cena ($)": round(aktualni_cena, 2),
-            "Šance Růst (%)": round(pravdepodobnost_rustu, 1),
-            "Šance Pokles (%)": round(pravdepodobnost_poklesu, 1),
-            "Sentiment": round(sentiment, 2),
-            "RSI": round(rsi_aktualni, 1),
-            "Přesnost AI (%)": round(presnost, 1),
-            "Stop-Loss ($)": round(stop_loss, 2),
-            "Objem (ks)": round(pocet_akcii, 2),
-            "Pozice ($)": round(hodnota_pozice, 2)
-        }
-    except Exception:
-        return None
+    return {
+        "Společnost": nazev,
+        "Ticker": ticker,
+        "Signál": smer,
+        "Síla signálu (0-100)": round(sila_signalu, 1),
+        "Cena ($)": round(aktualni_cena, 2),
+        "Šance Růst (%)": round(pravdepodobnost_rustu, 1),
+        "Šance Pokles (%)": round(pravdepodobnost_poklesu, 1),
+        "Sentiment": round(sentiment, 2),
+        "RSI": round(rsi_aktualni, 1),
+        "Přesnost AI (%)": round(presnost, 1),
+        "Stop-Loss ($)": round(stop_loss, 2),
+        "Objem (ks)": round(pocet_akcii, 2),
+        "Pozice ($)": round(hodnota_pozice, 2)
+    }
 
 # --- HLAVNÍ TLAČÍTKO A VÝPIS VÝSLEDKŮ ---
 if st.button("🚀 Spustit skenování a seřadit signály", type="primary"):
+    tickers_list = list(watchlist.values())
+    
+    with st.spinner("Stahuji historická data z trhu pro všech 30 akcií najednou..."):
+        try:
+            vsechna_data = stahni_hromadna_data(tickers_list)
+        except Exception as e:
+            st.error(f"Kritická chyba při stahování dat z Yahoo Finance: {e}")
+            st.stop()
+
+    if vsechna_data is None or vsechna_data.empty:
+        st.error("Yahoo Finance vrátilo prázdnou tabulku. Pravděpodobně máte dočasně zablokovanou IP adresu (Rate Limit) nebo je potřeba aktualizovat knihovnu příkazem: pip install --upgrade yfinance")
+        st.stop()
+
     vysledky = []
+    chyby = []
     progress_bar = st.progress(0)
     status_text = st.empty()
     celkem = len(watchlist)
 
     for i, (nazev, ticker) in enumerate(watchlist.items()):
-        status_text.text(f"Analyzuji {nazev} ({ticker})... [{i+1}/{celkem}]")
-        res = priprav_data_a_predikuj(ticker)
-        if res:
-            res["Společnost"] = nazev
-            vysledky.append(res)
+        status_text.text(f"Trénuji XGBoost pro {nazev} ({ticker})... [{i+1}/{celkem}]")
+        try:
+            # Extrakce dat konkrétního tickeru z hromadného DataFrame
+            if isinstance(vsechna_data.columns, pd.MultiIndex):
+                if ticker in vsechna_data.columns.get_level_values(0):
+                    df_ticker = vsechna_data[ticker]
+                else:
+                    chyby.append(f"{ticker}: Chybí v odpovědi ze serveru")
+                    continue
+            else:
+                df_ticker = vsechna_data
+
+            res = analyzuj_akcii(df_ticker, ticker, nazev)
+            if res:
+                vysledky.append(res)
+            else:
+                chyby.append(f"{ticker}: Nedostatek historických dat (<100 dní)")
+        except Exception as e:
+            chyby.append(f"{ticker}: {str(e)}")
+            
         progress_bar.progress((i + 1) / celkem)
 
     status_text.empty()
     progress_bar.empty()
 
+    if chyby:
+        with st.expander(f"⚠️ Zobrazit technické detaily ({len(chyby)} upozornění)"):
+            for ch in chyby:
+                st.write(ch)
+
     if vysledky:
         df_vysledky = pd.DataFrame(vysledky)
-        
-        # Přesunutí sloupce Společnost na začátek
-        sloupce = ["Společnost"] + [c for c in df_vysledky.columns if c != "Společnost"]
-        df_vysledky = df_vysledky[sloupce]
-
-        # Seřazení celé tabulky podle nejsilnějšího signálu (BUY nebo SELL)
         df_vysledky = df_vysledky.sort_values(by="Síla signálu (0-100)", ascending=False)
 
-        # Rozdělení na nejlepší BUY a nejlepší SELL příležitosti
         col1, col2 = st.columns(2)
         
         with col1:
@@ -219,7 +257,4 @@ if st.button("🚀 Spustit skenování a seřadit signály", type="primary"):
                 st.info("Žádná akcie nesplňuje limit pro silný SELL.")
 
         st.divider()
-        st.subheader("📊 Kompletní žebříček všech 30 akcií (od nejsilnějšího signálu)")
-        st.dataframe(df_vysledky, use_container_width=True, hide_index=True)
-    else:
-        st.error("Nepodařilo se stáhnout data z trhu.")
+        st.subheader("📊 Kompletní žebříček všech akcií (od nejsilnějšího signálu)")
