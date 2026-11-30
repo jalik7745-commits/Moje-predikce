@@ -13,7 +13,6 @@ st.set_page_config(page_title="Inteligentní Skener Trhu", layout="wide")
 st.title("🛡️ Automatický XGBoost Skener (BUY / SELL Ranking)")
 st.write("Live přehled 30 amerických mega-caps akcií seřazený podle síly obchodního signálu.")
 
-# --- DIGITÁLNÍ WATCHLIST: 30 NEJVHODNĚJŠÍCH AMERICKÝCH AKCIÍ ---
 watchlist = {
     "Abbott Laboratories": "ABT",
     "Advanced Micro Devices": "AMD",
@@ -47,7 +46,6 @@ watchlist = {
     "Walmart Inc.": "WMT"
 }
 
-# --- SIDEBAR CONFIG ---
 st.sidebar.header("💰 Nastavení XTB Účtu")
 kapital = st.sidebar.number_input("Zůstatek na účtu ($):", min_value=100.0, value=2000.0, step=100.0)
 max_risk_procenta = st.sidebar.slider("Maximální risk na obchod (%):", min_value=0.5, max_value=5.0, value=1.0, step=0.5)
@@ -87,26 +85,21 @@ def analyzuj_akcii(df_raw, ticker, nazev):
     if len(df) < 100:
         return None, None
 
-    # Technické indikátory
     df['Return'] = df['Close'].pct_change()
     df['SMA_10'] = df['Close'].rolling(window=10).mean()
     df['SMA_50'] = df['Close'].rolling(window=50).mean()
     df['SMA_Ratio'] = df['SMA_10'] / df['SMA_50']
 
-    # RSI (14 dní)
     delta = df['Close'].diff()
     gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
     loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
     rs = gain / loss
     df['RSI'] = 100 - (100 / (1 + rs))
 
-    # Volatilita pro Stop-Loss
     df['Volatility'] = df['Return'].rolling(window=14).std()
-
-    # Cílová proměnná: 1 = růst, 0 = pokles
     df['Target'] = (df['Close'].shift(-1) > df['Close']).astype(int)
 
-    posledni_data = df.iloc[[-1]].copy()
+    posledni_data = df.tail(1).copy()
     df_train = df.iloc[:-1].dropna()
 
     features = ['Return', 'SMA_Ratio', 'RSI', 'Volatility']
@@ -128,7 +121,7 @@ def analyzuj_akcii(df_raw, ticker, nazev):
 
     X_aktualni = posledni_data[features]
     probas = model.predict_proba(X_aktualni)
-    pravdepodobnost_rustu = float(probas[0][1]) * 100
+    pravdepodobnost_rustu = float(probas.flatten()[-1]) * 100
     pravdepodobnost_poklesu = 100.0 - pravdepodobnost_rustu
 
     aktualni_cena = float(posledni_data['Close'].to_numpy().item())
@@ -137,7 +130,6 @@ def analyzuj_akcii(df_raw, ticker, nazev):
 
     sentiment = ziskej_sentiment_zprav(ticker) if pouzit_sentiment else 0.0
 
-    # Výpočet skóre (0 - 100 bodů)
     if pouzit_sentiment:
         sentiment_buy_norm = (sentiment + 1) * 50
         sentiment_sell_norm = (1 - sentiment) * 50
@@ -192,18 +184,14 @@ def vykresli_graf_akcie(df_historie, info_radek, pocet_dni=126):
     sl = info_radek["Stop-Loss ($)"]
     signal = info_radek["Signál"]
 
-    fig, (ax1, ax2) = plt.subplots(
-        2, 1, figsize=(11, 6), gridspec_kw={'height_ratios': [3, 1]}, sharex=True
-    )
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(11, 6), sharex=True)
     fig.patch.set_facecolor('#0e1117')
 
-    # Horní graf: Cena, SMA 10, SMA 50 a Stop-Loss
     ax1.set_facecolor('#0e1117')
     ax1.plot(df_plot.index, df_plot['Close'], label='Cena ($)', color='#00d4ff', linewidth=2)
     ax1.plot(df_plot.index, df_plot['SMA_10'], label='SMA 10', color='#ffa500', linestyle='-', linewidth=1.2, alpha=0.85)
     ax1.plot(df_plot.index, df_plot['SMA_50'], label='SMA 50', color='#ff4b4b', linestyle='-', linewidth=1.2, alpha=0.85)
 
-    # Vodorovná čára pro Stop-Loss
     ax1.axhline(y=sl, color='#ff2b2b', linestyle='--', linewidth=1.3, label=f'Doporučený Stop-Loss ({sl} $)')
     ax1.scatter(df_plot.index[-1], cena, color='#00ff88', zorder=5, s=60, label=f'Aktuální cena ({cena} $)')
 
@@ -213,7 +201,6 @@ def vykresli_graf_akcie(df_historie, info_radek, pocet_dni=126):
     ax1.grid(True, linestyle=':', alpha=0.25, color='gray')
     ax1.legend(loc='upper left', facecolor='#1e2127', edgecolor='none', labelcolor='white', fontsize=9)
 
-    # Spodní graf: RSI
     ax2.set_facecolor('#0e1117')
     ax2.plot(df_plot.index, df_plot['RSI'], label='RSI (14)', color='#b19cd9', linewidth=1.5)
     ax2.axhline(70, color='#ff4b4b', linestyle='--', linewidth=1, alpha=0.7)
@@ -228,34 +215,45 @@ def vykresli_graf_akcie(df_historie, info_radek, pocet_dni=126):
     plt.tight_layout()
     return fig
 
-# Inicializace paměti relace
-if "df_vysledky" not in st.session_state:
-    st.session_state.df_vysledky = None
-if "historie_dict" not in st.session_state:
-    st.session_state.historie_dict = {}
-if "chyby" not in st.session_state:
-    st.session_state.chyby = []
-
-# --- HLAVNÍ TLAČÍTKO PRO SPUŠTĚNÍ ANALÝZY ---
-if st.button("🚀 Spustit skenování a seřadit signály", type="primary"):
-    tickers_list = list(watchlist.values())
-
-    with st.spinner("Stahuji historická data z trhu pro všech 30 akcií najednou..."):
-        try:
-            vsechna_data = stahni_hromadna_data(tickers_list)
-        except Exception as e:
-            st.error(f"Kritická chyba při stahování dat z Yahoo Finance: {e}")
-            st.stop()
-
-    if vsechna_data is None or vsechna_data.empty:
-        st.error("Yahoo Finance vrátilo prázdnou tabulku.")
-        st.stop()
-
+def zpracuj_vsechny_akcie(vsechna_data):
     vysledky = []
     historie_temp = {}
     chyby_temp = []
     progress_bar = st.progress(0)
     status_text = st.empty()
-    celkem = len(watchlist)
+    polozky = list(watchlist.items())
+    celkem = len(polozky)
 
-    for i, (nazev, ticker) in enumerate(watchlist.items()):
+    for idx in range(celkem):
+        nazev, ticker = polozky[idx]
+        status_text.text(f"Trénuji XGBoost pro {nazev} ({ticker})... [{idx + 1}/{celkem}]")
+        try:
+            if isinstance(vsechna_data.columns, pd.MultiIndex):
+                if ticker in vsechna_data.columns.get_level_values(0):
+                    df_ticker = vsechna_data[ticker]
+                else:
+                    chyby_temp.append(f"{ticker}: Chybí v odpovědi ze serveru")
+                    continue
+            else:
+                df_ticker = vsechna_data
+
+            res, df_indikatory = analyzuj_akcii(df_ticker, ticker, nazev)
+            if res is not None:
+                vysledky.append(res)
+                historie_temp[ticker] = df_indikatory
+            else:
+                chyby_temp.append(f"{ticker}: Nedostatek historických dat (<100 dní)")
+        except Exception as e:
+            chyby_temp.append(f"{ticker}: {str(e)}")
+
+        progress_bar.progress((idx + 1) / celkem)
+
+    status_text.empty()
+    progress_bar.empty()
+    return vysledky, historie_temp, chyby_temp
+
+if "df_vysledky" not in st.session_state:
+    st.session_state.df_vysledky = None
+if "historie_dict" not in st.session_state:
+    st.session_state.historie_dict = {}
+if "chyby" not in st.session_state:
