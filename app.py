@@ -228,7 +228,7 @@ def vykresli_graf_akcie(df_historie, info_radek, pocet_dni=126):
     plt.tight_layout()
     return fig
 
-# Inicializace paměti relace (aby tabulka nezmizela po kliknutí nebo změně selectboxu)
+# Inicializace paměti relace
 if "df_vysledky" not in st.session_state:
     st.session_state.df_vysledky = None
 if "historie_dict" not in st.session_state:
@@ -258,3 +258,4 @@ if st.button("🚀 Spustit skenování a seřadit signály", type="primary"):
     status_text = st.empty()
     celkem = len(watchlist)
 
+    for i, (nazev, ticker) in enumerate(watchlist.items()):
