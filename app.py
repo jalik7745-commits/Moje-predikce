@@ -2,191 +2,207 @@ import streamlit as st
 import yfinance as yf
 import pandas as pd
 import numpy as np
-import matplotlib.pyplot as plt
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 from xgboost import XGBClassifier
-from sklearn.model_selection import train_test_split
-from sklearn.metrics import accuracy_score
-from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 
-st.set_page_config(page_title="Inteligentní Skener Trhu", layout="wide")
+st.set_page_config(page_title="HIGH-PRECISION AI Engine", layout="wide")
+st.title("🦅 Nejpřesnější AI Prediktor (XGBoost High-Precision)")
+st.write("Veškerý výkon je alokován do pokročilé matematické transformace indikátorů pro dnešní den.")
 
-st.title("🛡️ Automatický XGBoost Skener (TOP 30 Akcií)")
-st.write("Live přehled 30 nejvhodnějších amerických mega-caps akcií na jedno kliknutí.")
+# --- ODLEHČENÉ NAČTÍTÁNÍ DAT ---
+@st.cache_data(ttl=1800)  
+def stahni_cista_data(ticker):
+    d = yf.download(ticker, period="3y", interval="1d", multi_level_index=False)
+    s = yf.download("^GSPC", period="3y", interval="1d", multi_level_index=False)
+    v = yf.download("^VIX", period="3y", interval="1d", multi_level_index=False)
+    return d, s, v
 
-# --- DIGITÁLNÍ WATCHLIST: 30 NEJVHODNĚJŠÍCH AMERICKÝCH AKCIÍ ---
-watchlist = {
-    "Abbott Laboratories": "ABT",
-    "Advanced Micro Devices": "AMD",
-    "Adobe Inc.": "ADBE",
-    "Alphabet / Google": "GOOGL",
-    "Amazon.com Inc.": "AMZN",
-    "Apple Inc.": "AAPL",
-    "Berkshire Hathaway": "BRK-B",
-    "Broadcom Inc.": "AVGO",
-    "Caterpillar Inc.": "CAT",
-    "Costco Wholesale": "COST",
-    "Eli Lilly & Co.": "LLY",
-    "Exxon Mobil Corp.": "XOM",
-    "Home Depot Inc.": "HD",
-    "Chevron Corp.": "CVX",
-    "Intel Corp.": "INTC",
-    "JPMorgan Chase & Co.": "JPM",
-    "Mastercard Inc.": "MA",
-    "Meta Platforms": "META",
-    "Microsoft Corp.": "MSFT",
-    "Netflix Inc.": "NFLX",
-    "NVIDIA Corp.": "NVDA",
-    "Oracle Corp.": "ORCL",
-    "PepsiCo Inc.": "PEP",
-    "Pfizer Inc.": "PFE",
-    "Procter & Gamble": "PG",
-    "Qualcomm Inc.": "QCOM",
-    "Salesforce Inc.": "CRM",
-    "Tesla Inc.": "TSLA",
-    "Visa Inc.": "V",
-    "Walmart Inc.": "WMT"
-}
+# --- UŽIVATELSKÝ VSTUP ---
+ticker = st.text_input("Zadejte ticker akcie (např. AAPL, NVDA, TSLA, F):", "AAPL").upper().strip()
+tlacitko = st.button("SPUSTIT MAXIMÁLNÍ PREDIKCI")
 
-# --- SIDEBAR CONFIG ---
-st.sidebar.header("💰 Nastavení XTB Účtu")
-kapital = st.sidebar.number_input("Zůstatek na účtu ($):", min_value=100.0, value=2000.0, step=100.0)
-max_risk_procenta = st.sidebar.slider("Maximální risk na obchod (%):", min_value=0.5, max_value=5.0, value=1.0, step=0.5)
+if tlacitko:
+    with st.spinner("AI optimalizuje matematické vztahy indikátorů..."):
+        # 1. Načtení dat
+        raw_data, sp500, vix = stahni_cista_data(ticker)
+        if raw_data.empty:
+            st.error("Chyba při načítání tržních dat. Zkontrolujte ticker.")
+            st.stop()
+            
+        # Srovnání sloupců (MultiIndex fix)
+        if isinstance(raw_data.columns, pd.MultiIndex): raw_data.columns = raw_data.columns.get_level_values(0)
+        if isinstance(sp500.columns, pd.MultiIndex): sp500.columns = sp500.columns.get_level_values(0)
+        if isinstance(vix.columns, pd.MultiIndex): vix.columns = vix.columns.get_level_values(0)
 
-def ziskej_sentiment_zprav(ticker):
-    try:
-        ticker_obj = yf.Ticker(ticker)
-        zpravy = ticker_obj.news
-        if not zpravy: return 0.0
-        analyzer = SentimentIntensityAnalyzer()
-        skore = [analyzer.polarity_scores(z.get('title', ''))['compound'] for z in zpravy[:3]]
-        return float(np.mean(skore)) if skore else 0.0
-    except Exception: return 0.0
+        # Očištění o duplicity v datech
+        df_akcie = raw_data.loc[~raw_data.index.duplicated(keep='first')].copy()
+        df_sp500 = sp500.loc[~sp500.index.duplicated(keep='first')].copy()
+        df_vix = vix.loc[~vix.index.duplicated(keep='first')].copy()
 
-@st.cache_data(ttl=3600) # Data se uloží na 1 hodinu pro bleskovou rychlost
-def analyzuj_akcii(ticker):
-    try:
-        df = yf.download(ticker, period="3y", multi_level_index=False, progress=False)
-        spy = yf.download("^GSPC", period="3y", multi_level_index=False, progress=False)
-        if df.empty or spy.empty: return None
+        # Spojení dat podle hlavní osy akcie
+        data = df_akcie.copy()
+        data['SP500_Close'] = df_sp500['Close']
+        data['VIX_Close'] = df_vix['Close']
+
+        # Vyplnění prázdných buněk
+        data['SP500_Close'] = data['SP500_Close'].ffill().bfill()
+        data['VIX_Close'] = data['VIX_Close'].ffill().bfill()
+
+        close_prices = data['Close']
+        high_prices = data['High']
+        low_prices = data['Low']
+
+        # 2. POKROČILÝ FEATURE ENGINEERING
+        data['SMA20'] = close_prices.rolling(window=20).mean()
+        data['SMA50'] = close_prices.rolling(window=50).mean()
         
-        df.columns = [str(col).strip() for col in df.columns]
-        spy.columns = [str(col).strip() for col in spy.columns]
+        data['Dist_SMA20'] = (close_prices - data['SMA20']) / data['SMA20']
+        data['Dist_SMA50'] = (close_prices - data['SMA50']) / data['SMA50']
         
-        df['SPY_Close'] = spy['Close']
-        df['SPY_Rocni_Trend'] = spy['Close'].rolling(window=200).mean()
-        df['Dist_SPY_Trend'] = (df['SPY_Close'] - df['SPY_Rocni_Trend']) / df['SPY_Close']
+        delta = close_prices.diff()
+        gain = delta.clip(lower=0).rolling(window=14).mean()
+        loss = (-delta.clip(upper=0)).rolling(window=14).mean()
+        data['RSI'] = 100 - (100 / (1 + (gain / (loss + 1e-9))))
+        data['RSI_ROC'] = data['RSI'].diff(3)
         
-        high_low = df['High'] - df['Low']
-        high_close = np.abs(df['High'] - df['Close'].shift(1))
-        low_close = np.abs(df['Low'] - df['Close'].shift(1))
-        df['ATR'] = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1).rolling(window=14).mean()
+        data['MACD'] = close_prices.ewm(span=12, adjust=False).mean() - close_prices.ewm(span=26, adjust=False).mean()
+        data['MACD_Signal'] = data['MACD'].ewm(span=9, adjust=False).mean()
+        data['MACD_Hist'] = data['MACD'] - data['MACD_Signal']
         
-        okno_fib = 50
-        df['High_50'] = df['High'].rolling(window=okno_fib).max()
-        df['Low_50'] = df['Low'].rolling(window=okno_fib).min()
-        df['Fib_Range'] = df['High_50'] - df['Low_50']
-        df['Fib_618'] = df['High_50'] - (df['Fib_Range'] * 0.618)
-        df['Fib_382'] = df['High_50'] - (df['Fib_Range'] * 0.382)
-        
-        df['Dist_Fib_618'] = (df['Close'] - df['Fib_618']) / df['Close']
-        df['Dist_Fib_382'] = (df['Close'] - df['Fib_382']) / df['Close']
-        df['ATR_Percent'] = df['ATR'] / df['Close']
-        
-        delta = df['Close'].diff()
-        gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
-        loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
-        df['RSI'] = 100 - (100 / (1 + (gain / loss)))
-        
-        z_sent = ziskej_sentiment_zprav(ticker)
-        df['Sentiment'] = np.where(df['Close'] > df['Close'].shift(1), z_sent * 0.8 + 0.1, z_sent * 0.8 - 0.1)
-        df.loc[df.index[-1], 'Sentiment'] = z_sent
-        
-        budouci_max = df['High'].shift(-5).rolling(window=5).max()
-        df['Target'] = (budouci_max > (df['Close'] + (df['ATR'] * 1.5))).astype(int)
-        df.dropna(inplace=True)
-        
-        features = ['Dist_Fib_382', 'Dist_Fib_618', 'RSI', 'ATR_Percent', 'Dist_SPY_Trend', 'Sentiment']
-        X = df[features]
-        y = df['Target']
-        
-        X_dnes = X.tail(1)
-        X_hist = X.iloc[:-1]
-        y_hist = y.iloc[:-1]
-        
-        X_train, X_test, y_train, y_test = train_test_split(X_hist, y_hist, test_size=0.2, shuffle=False)
-        model = XGBClassifier(n_estimators=100, max_depth=4, learning_rate=0.05, random_state=42, eval_metric='logloss')
-        model.fit(X_train, y_train)
-        
-        acc = accuracy_score(y_test, model.predict(X_test)) * 100
-        prob = float(pd.DataFrame(model.predict_proba(X_dnes)).iloc[0, 1]) * 100
-        
-        return {
-            'Cena': float(df['Close'].iloc[-1]), 'ATR': float(df['ATR'].iloc[-1]),
-            'Fib_618': float(df['Fib_618'].iloc[-1]), 'Fib_382': float(df['Fib_382'].iloc[-1]),
-            'High_50': float(df['High_50'].iloc[-1]), 'Low_50': float(df['Low_50'].iloc[-1]),
-            'Presnost': acc, 'Pravdepodobnost': prob, 'Data完整': df
-        }
-    except Exception: return None
+        std20 = close_prices.rolling(window=20).std()
+        data['BB_High'] = data['SMA20'] + (std20 * 2)
+        data['BB_Low'] = data['SMA20'] - (std20 * 2)
+        data['BB_Position'] = (close_prices - data['BB_Low']) / (data['BB_High'] - data['BB_Low'] + 1e-9)
 
-# --- HLAVNÍ BĚH SCANNERU ---
-st.subheader("📊 Živý přehled celého trhu (Skenování 30 firem)")
-vysledky_list = []
+        tr1 = high_prices - low_prices
+        tr2 = abs(high_prices - close_prices.shift(1))
+        tr3 = abs(low_prices - close_prices.shift(1))
+        tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+        data['ATR'] = tr.rolling(window=14).mean()
+        data['Momentum'] = close_prices.diff(10)
 
-with st.spinner("🔄 Algoritmus skenuje 30 firem, index S&P 500 a živé zprávy..."):
-    for jmeno, tkr in watchlist.items():
-        res = analyzuj_akcii(tkr)
-        if res:
-            stav = "🟩 NÁKUP" if res['Pravdepodobnost'] >= 60.0 else "⬜ ČEKEJ"
-            vysledky_list.append({
-                "Akcie": jmeno, "Ticker": tkr, "Aktuální cena ($)": f"{res['Cena']:.2f}",
-                "Pravděpodobnost růstu": res['Pravdepodobnost'], "Historická přesnost": res['Presnost'], "Doporučený příkaz": stav
-            })
+        # 3. Sidebar fundamenty
+        st.sidebar.subheader("📋 Finanční fundamenty")
+        pe_ratio, profit_margin = 0.0, 0.0
+        try:
+            info = yf.Ticker(ticker).info
+            pe_ratio = info.get('trailingPE', 0) or 0
+            profit_margin = info.get('profitMargins', 0) or 0
+            st.sidebar.write(f"**P/E Ratio:** {pe_ratio:.2f}" if pe_ratio else "P/E Ratio: N/A")
+            st.sidebar.write(f"**Zisková marže:** {profit_margin*100:.1f} %")
+        except:
+            st.sidebar.write("Fundamentální data nedostupná.")
 
-df_watchlist = pd.DataFrame(vysledky_list)
-df_watchlist = df_watchlist.sort_values(by=["Doporučený příkaz", "Pravděpodobnost růstu"], ascending=[False, False])
+        data['PE'] = pe_ratio
+        data['Margin'] = profit_margin
+        data['Sentiment'] = 0.0
 
-df_watchlist["Pravděpodobnost růstu"] = df_watchlist["Pravděpodobnost růstu"].map("{:.1f} %".format)
-df_watchlist["Historická přesnost"] = df_watchlist["Historická přesnost"].map("{:.1f} %".format)
+        data = data.dropna()
 
-st.dataframe(df_watchlist, use_container_width=True, hide_index=True)
+        # 4. TRÉNOVÁNÍ STRATEGIE WALK-FORWARD
+        predikce_na_dni = 5
+        target_values = np.where(data['Close'].shift(-predikce_na_dni) > data['Close'], 1, 0)
+        data['Target'] = target_values
+        
+        vlastnosti = ['Dist_SMA20', 'Dist_SMA50', 'RSI', 'RSI_ROC', 'MACD_Hist', 'BB_Position', 'SP500_Close', 'VIX_Close', 'ATR', 'Momentum', 'PE', 'Margin', 'Sentiment']
+        X = data[vlastnosti].to_numpy()
+        y = data['Target'].to_numpy().flatten()
+        
+        X_aktualni = X[-1].reshape(1, -1)
+        X_model = X[:-predikce_na_dni]
+        y_model = y[:-predikce_na_dni]
+        
+        X_train, X_val = X_model[:-60], X_model[-60:]
+        y_train, y_val = y_model[:-60], y_model[-60:]
+        
+        model = XGBClassifier(
+            max_depth=3,            
+            learning_rate=0.03,      
+            n_estimators=130,       
+            subsample=0.8,          
+            colsample_bytree=0.8,   
+            eval_metric='logloss',
+            random_state=42,
+            n_jobs=1
+        )
+        
+        model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)
+        uprocenta = model.score(X_val, y_val) * 100
 
-st.markdown("---")
-# --- DETAILNÍ POKYNY POD TABULKOU ---
-st.subheader("🔍 Detailní instrukce a graf vybrané akcie")
-vybrana_akcie_box = st.selectbox("Zvol akcii pro zobrazení grafu a přesných pokynů pro XTB:", list(watchlist.keys()))
-ticker_vybrane = watchlist[vybrana_akcie_box]
+        # 5. ZOBRAZENÍ FINÁLNÍHO VERDIKTU AI (TŘÍZÓNOVÝ SYSTÉM: NÁKUP / PRODEJ / ČEKEJ)
+        st.subheader(f"🎯 Výsledek matematické optimalizace pro {ticker}")
+        
+        col1, col2 = st.columns(2)
+        with col1:
+            st.metric(label="Ověřená přesnost směrového signálu (Accuracy)", value=f"{uprocenta:.2f} %")
+        
+        pravdepodobnosti = model.predict_proba(X_aktualni)
+        prob_pokles = float(pravdepodobnosti[0][0]) * 100
+        prob_rust = float(pravdepodobnosti[0][1]) * 100
+        
+        # Rozhodovací práh 55 % pro jasný signál
+        prah_jistoty = 55.0
+        
+        with col2:
+            if prob_rust >= prah_jistoty:
+                akce = "NAKUP"
+                st.success(f"🟢 POKYN AI: NÁKUP / LONG (Pravděpodobnost růstu: {prob_rust:.1f} %)")
+            elif prob_pokles >= prah_jistoty:
+                akce = "PRODEJ"
+                st.error(f"🔴 POKYN AI: PRODEJ / SHORT (Pravděpodobnost poklesu: {prob_pokles:.1f} %)")
+            else:
+                akce = "CEKEJ"
+                st.warning(f"🟡 POKYN AI: ČEKEJ / NEOBCHODUJ (Růst: {prob_rust:.1f} % | Pokles: {prob_pokles:.1f} %)")
+                
+        st.info(f"Tato predikce udává směr trendu na následujících **{predikce_na_dni} obchodních dní**.")
 
-res_detail = analyzuj_akcii(ticker_vybrane)
-if res_detail:
-    cena_d = res_detail['Cena']
-    atr_d = res_detail['ATR']
-    
-    sl_d = cena_d - (atr_d * 1.0)
-    tp_d = cena_d + (atr_d * 2.0)
-    if res_detail['Pravdepodobnost'] < 60.0:
-        sl_d = res_detail['Fib_618'] - atr_d
-        tp_d = res_detail['High_50'] - (atr_d * 0.5)
-        if sl_d >= cena_d: sl_d = cena_d - (atr_d * 1.5)
+        # --- KALKULAČKA ŘÍZENÍ RIZIKA ---
+        st.markdown("---")
+        st.subheader("🧮 Optimalizovaná kalkulačka risku (Užší limity & Trailing SL)")
+        
+        aktualni_cena_akcie = float(data['Close'].iloc[-1])
+        aktualni_atr = float(data['ATR'].iloc[-1])
+        
+        col_calc1, col_calc2 = st.columns(2)
+        
+        with col_calc1:
+            st.info(f"**Aktuální cena akcie:** ${aktualni_cena_akcie:,.2f}")
+            st.write(f"Průměrný denní pohyb (ATR): ${aktualni_atr:.2f}")
+            st.warning("⚠️ **Pravidlo pro posunování risku:** Jakmile otevřený zisk dosáhne hodnoty jednoho celého ATR, okamžitě posuňte Stop-Loss v platformě na vaši nákupní cenu.")
+        
+        with col_calc2:
+            if akce == "NAKUP":
+                stop_loss = aktualni_cena_akcie - (aktualni_atr * 1.0)
+                target_profit = aktualni_cena_akcie + (aktualni_atr * 1.5)
+                
+                st.write("👉 **Zadání do platformy pro NÁKUP (LONG):**")
+                st.error(f"🛑 **Stop-Loss (Užší pojistka):** ${stop_loss:.2f}")
+                st.success(f"🎯 **Take-Profit (Cílový zisk):** ${target_profit:.2f}")
+            elif akce == "PRODEJ":
+                stop_loss = aktualni_cena_akcie + (aktualni_atr * 1.0)
+                target_profit = aktualni_cena_akcie - (aktualni_atr * 1.5)
+                
+                st.write("👉 **Zadání do platformy pro PRODEJ (SHORT):**")
+                st.error(f"🛑 **Stop-Loss (Užší pojistka):** ${stop_loss:.2f}")
+                st.success(f"🎯 **Take-Profit (Cílový zisk):** ${target_profit:.2f}")
+            else:
+                st.write("👉 **Doporučení pro platformu:**")
+                st.info("⏸️ **Neotevírat žádnou pozici.** Model nemá dostatečnou statistickou jistotu (pod 55 %). Vyčkejte na silnější signál.")
+                
+        st.markdown("---")
 
-    risk_d = kapital * (max_risk_procenta / 100.0)
-    loty_d = risk_d / abs(cena_d - sl_d)
-
-    if res_detail['Pravdepodobnost'] >= 60.0:
-        st.success(f"🔥 **SIGNÁL AKTIVNÍ:** V XTB otevři **BUY** příkaz na **{vybrana_akcie_box}**.")
-        st.warning(f"👉 **NASTAVENÍ PRO XTB:** Objem: **{loty_d:.2f} Lotů** | STOP-LOSS: **{sl_d:.2f} USD** | TAKE-PROFIT: **{tp_d:.2f} USD**")
-    else:
-        st.info("⏳ Pro tuto akcii dnes platí pokyn **ČEKEJ**. Neriskuj peníze a vyčkej na zelený signál v tabulce výše.")
-
-    # Graf
-    fig, ax = plt.subplots(figsize=(10, 3.5))
-    p_dny = res_detail['Data完整'].tail(60)
-    ax.plot(p_dny.index, p_dny['Close'], color='black', label='Cena', linewidth=2)
-    ax.plot(p_dny.index, p_dny['Fib_618'], color='purple', linestyle='--', alpha=0.4, label='Fib 61.8%')
-    ax.plot(p_dny.index, p_dny['Fib_382'], color='orange', linestyle='--', alpha=0.4, label='Fib 38.2%')
-    ax.axhline(y=sl_d, color='red', linestyle=':', label='SL')
-    ax.axhline(y=tp_d, color='green', linestyle=':', label='TP')
-    ax.legend(loc="upper left")
-    ax.grid(True, alpha=0.2)
-    st.pyplot(fig)
-else:
-    st.error("Nepodařilo se načíst data.")
+        # 6. TECHNICKÝ GRAF PRO KONTROLU
+        fig_ind = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.05, subplot_titles=('Cena akcie', 'RSI', 'MACD'))
+        
+        casova_osa = data.index.strftime('%Y-%m-%d')
+        
+        fig_ind.add_trace(go.Scatter(x=casova_osa, y=data['Close'], name='Cena', line=dict(color='#1f77b4', width=2)), row=1, col=1)
+        fig_ind.add_trace(go.Scatter(x=casova_osa, y=data['SMA20'], name='SMA 20', line=dict(color='#ff7f0e', dash='dash')), row=1, col=1)
+        fig_ind.add_trace(go.Scatter(x=casova_osa, y=data['SMA50'], name='SMA 50', line=dict(color='#d62728', dash='dot')), row=1, col=1)
+        
+        fig_ind.add_trace(go.Scatter(x=casova_osa, y=data['RSI'], name='RSI', line=dict(color='#9467bd')), row=2, col=1)
+        fig_ind.add_hline(y=70, line_dash="dash", line_color="red", row=2, col=1)
+        fig_ind.add_hline(y=30, line_dash="dash", line_color="green", row=2, col=1)
+        
+        fig_ind.add_trace(go.Scatter(x=casova_osa, y=data['MACD'], name='MACD', line=dict(color='#e377c2')), row=3, col=1)
