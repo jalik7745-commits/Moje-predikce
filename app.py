@@ -2,6 +2,7 @@ import streamlit as st
 import yfinance as yf
 import pandas as pd
 import numpy as np
+import matplotlib.pyplot as plt
 from xgboost import XGBClassifier
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score
@@ -84,7 +85,7 @@ def ziskej_sentiment_zprav(ticker):
 def analyzuj_akcii(df_raw, ticker, nazev):
     df = df_raw.dropna(subset=['Close']).copy()
     if len(df) < 100:
-        return None
+        return None, None
 
     # Technické indikátory
     df['Return'] = df['Close'].pct_change()
@@ -125,7 +126,6 @@ def analyzuj_akcii(df_raw, ticker, nazev):
 
     presnost = float(accuracy_score(y_test, model.predict(X_test))) * 100
     
-    # OPRAVA: Bezpečný převod 2D pole pravděpodobností a Pandas Series na jedno číslo
     X_aktualni = posledni_data[features]
     probas = model.predict_proba(X_aktualni)
     pravdepodobnost_rustu = float(probas[0][1]) * 100
@@ -166,7 +166,7 @@ def analyzuj_akcii(df_raw, ticker, nazev):
         pocet_akcii = kapital / aktualni_cena
         hodnota_pozice = kapital
 
-    return {
+    vysledek_dict = {
         "Společnost": nazev,
         "Ticker": ticker,
         "Signál": smer,
@@ -182,7 +182,61 @@ def analyzuj_akcii(df_raw, ticker, nazev):
         "Pozice ($)": round(hodnota_pozice, 2)
     }
 
-# --- HLAVNÍ TLAČÍTKO A VÝPIS VÝSLEDKŮ ---
+    return vysledek_dict, df
+
+def vykresli_graf_akcie(df_historie, info_radek, pocet_dni=126):
+    df_plot = df_historie.tail(pocet_dni).copy()
+    ticker = info_radek["Ticker"]
+    nazev = info_radek["Společnost"]
+    cena = info_radek["Cena ($)"]
+    sl = info_radek["Stop-Loss ($)"]
+    signal = info_radek["Signál"]
+
+    fig, (ax1, ax2) = plt.subplots(
+        2, 1, figsize=(11, 6), gridspec_kw={'height_ratios': [3, 1]}, sharex=True
+    )
+    fig.patch.set_facecolor('#0e1117')
+
+    # Horní graf: Cena, SMA 10, SMA 50 a Stop-Loss
+    ax1.set_facecolor('#0e1117')
+    ax1.plot(df_plot.index, df_plot['Close'], label='Cena ($)', color='#00d4ff', linewidth=2)
+    ax1.plot(df_plot.index, df_plot['SMA_10'], label='SMA 10', color='#ffa500', linestyle='-', linewidth=1.2, alpha=0.85)
+    ax1.plot(df_plot.index, df_plot['SMA_50'], label='SMA 50', color='#ff4b4b', linestyle='-', linewidth=1.2, alpha=0.85)
+    
+    # Vodorovná čára pro Stop-Loss
+    ax1.axhline(y=sl, color='#ff2b2b', linestyle='--', linewidth=1.3, label=f'Doporučený Stop-Loss ({sl} $)')
+    ax1.scatter(df_plot.index[-1], cena, color='#00ff88', zorder=5, s=60, label=f'Aktuální cena ({cena} $)')
+
+    ax1.set_title(f"{nazev} ({ticker}) — Signál: {signal} | Síla: {info_radek['Síla signálu (0-100)']}/100", color='white', fontsize=13, pad=12)
+    ax1.set_ylabel("Cena ($)", color='white')
+    ax1.tick_params(colors='white')
+    ax1.grid(True, linestyle=':', alpha=0.25, color='gray')
+    ax1.legend(loc='upper left', facecolor='#1e2127', edgecolor='none', labelcolor='white', fontsize=9)
+
+    # Spodní graf: RSI
+    ax2.set_facecolor('#0e1117')
+    ax2.plot(df_plot.index, df_plot['RSI'], label='RSI (14)', color='#b19cd9', linewidth=1.5)
+    ax2.axhline(70, color='#ff4b4b', linestyle='--', linewidth=1, alpha=0.7)
+    ax2.axhline(30, color='#00ff88', linestyle='--', linewidth=1, alpha=0.7)
+    ax2.fill_between(df_plot.index, 70, 100, color='#ff4b4b', alpha=0.1)
+    ax2.fill_between(df_plot.index, 0, 30, color='#00ff88', alpha=0.1)
+    ax2.set_ylim(0, 100)
+    ax2.set_ylabel("RSI", color='white')
+    ax2.tick_params(colors='white')
+    ax2.grid(True, linestyle=':', alpha=0.25, color='gray')
+
+    plt.tight_layout()
+    return fig
+
+# Inicializace paměti relace (aby tabulka nezmizela po kliknutí nebo změně selectboxu)
+if "df_vysledky" not in st.session_state:
+    st.session_state.df_vysledky = None
+if "historie_dict" not in st.session_state:
+    st.session_state.historie_dict = {}
+if "chyby" not in st.session_state:
+    st.session_state.chyby = []
+
+# --- HLAVNÍ TLAČÍTKO PRO SPUŠTĚNÍ ANALÝZY ---
 if st.button("🚀 Spustit skenování a seřadit signály", type="primary"):
     tickers_list = list(watchlist.values())
     
@@ -198,65 +252,9 @@ if st.button("🚀 Spustit skenování a seřadit signály", type="primary"):
         st.stop()
 
     vysledky = []
-    chyby = []
+    historie_temp = {}
+    chyby_temp = []
     progress_bar = st.progress(0)
     status_text = st.empty()
     celkem = len(watchlist)
 
-    for i, (nazev, ticker) in enumerate(watchlist.items()):
-        status_text.text(f"Trénuji XGBoost pro {nazev} ({ticker})... [{i+1}/{celkem}]")
-        try:
-            if isinstance(vsechna_data.columns, pd.MultiIndex):
-                if ticker in vsechna_data.columns.get_level_values(0):
-                    df_ticker = vsechna_data[ticker]
-                else:
-                    chyby.append(f"{ticker}: Chybí v odpovědi ze serveru")
-                    continue
-            else:
-                df_ticker = vsechna_data
-
-            res = analyzuj_akcii(df_ticker, ticker, nazev)
-            if res:
-                vysledky.append(res)
-            else:
-                chyby.append(f"{ticker}: Nedostatek historických dat (<100 dní)")
-        except Exception as e:
-            chyby.append(f"{ticker}: {str(e)}")
-            
-        progress_bar.progress((i + 1) / celkem)
-
-    status_text.empty()
-    progress_bar.empty()
-
-    if chyby:
-        with st.expander(f"⚠️ Zobrazit technické detaily ({len(chyby)} upozornění)"):
-            for ch in chyby:
-                st.write(ch)
-
-    if vysledky:
-        df_vysledky = pd.DataFrame(vysledky)
-        df_vysledky = df_vysledky.sort_values(by="Síla signálu (0-100)", ascending=False)
-
-        col1, col2 = st.columns(2)
-        
-        with col1:
-            st.subheader("🟢 TOP Příležitosti pro BUY (Nákup)")
-            top_buy = df_vysledky[df_vysledky["Signál"].str.contains("BUY")].head(5)
-            if not top_buy.empty:
-                st.dataframe(top_buy[["Ticker", "Síla signálu (0-100)", "Cena ($)", "Šance Růst (%)", "Sentiment", "Stop-Loss ($)", "Objem (ks)"]], use_container_width=True, hide_index=True)
-            else:
-                st.info("Žádná akcie nesplňuje limit pro silný BUY.")
-
-        with col2:
-            st.subheader("🔴 TOP Příležitosti pro SELL (Prodej / Short)")
-            top_sell = df_vysledky[df_vysledky["Signál"].str.contains("SELL")].head(5)
-            if not top_sell.empty:
-                st.dataframe(top_sell[["Ticker", "Síla signálu (0-100)", "Cena ($)", "Šance Pokles (%)", "Sentiment", "Stop-Loss ($)", "Objem (ks)"]], use_container_width=True, hide_index=True)
-            else:
-                st.info("Žádná akcie nesplňuje limit pro silný SELL.")
-
-        st.divider()
-        st.subheader("📊 Kompletní žebříček všech akcií (od nejsilnějšího signálu)")
-        st.dataframe(df_vysledky, use_container_width=True, hide_index=True)
-    else:
-        st.error("Nepodařilo se zpracovat žádnou akcii.")
