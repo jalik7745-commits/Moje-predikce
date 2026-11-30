@@ -52,6 +52,7 @@ max_risk_procenta = st.sidebar.slider("Maximální risk na obchod (%):", min_val
 min_sila_signalu = st.sidebar.slider("Minimální síla signálu pro doporučení:", min_value=50, max_value=90, value=60, step=1)
 pouzit_sentiment = st.sidebar.checkbox("Analyzovat sentiment zpráv (pomalejší)", value=True)
 
+
 @st.cache_data(ttl=900)
 def stahni_hromadna_data(tickers_list):
     return yf.download(
@@ -62,6 +63,7 @@ def stahni_hromadna_data(tickers_list):
         threads=False,
         progress=False
     )
+
 
 @st.cache_data(ttl=900)
 def ziskej_sentiment_zprav(ticker):
@@ -79,6 +81,7 @@ def ziskej_sentiment_zprav(ticker):
         return float(np.mean(skore)) if skore else 0.0
     except Exception:
         return 0.0
+
 
 def analyzuj_akcii(df_raw, ticker, nazev):
     df = df_raw.dropna(subset=['Close']).copy()
@@ -176,6 +179,7 @@ def analyzuj_akcii(df_raw, ticker, nazev):
 
     return vysledek_dict, df
 
+
 def vykresli_graf_akcie(df_historie, info_radek, pocet_dni=126):
     df_plot = df_historie.tail(pocet_dni).copy()
     ticker = info_radek["Ticker"]
@@ -215,6 +219,7 @@ def vykresli_graf_akcie(df_historie, info_radek, pocet_dni=126):
     plt.tight_layout()
     return fig
 
+
 def zpracuj_vsechny_akcie(vsechna_data):
     vysledky = []
     historie_temp = {}
@@ -252,8 +257,8 @@ def zpracuj_vsechny_akcie(vsechna_data):
     progress_bar.empty()
     return vysledky, historie_temp, chyby_temp
 
+
 if "df_vysledky" not in st.session_state:
     st.session_state.df_vysledky = None
 if "historie_dict" not in st.session_state:
     st.session_state.historie_dict = {}
-if "chyby" not in st.session_state:
